@@ -1,0 +1,5 @@
+mode	degree	factors	pixels	different_pixels	max_lsb	generated_median_ms	fixed_median_ms	median_fixed_over_generated	fixed_wins
+1	6	26	98304	0	0	3.508468	3.595409	0.962374	13
+2	6	26	98304	0	0	3.951726	3.729251	0.911162	18
+1	32	26	98304	0	0	4.416999	4.129210	0.877437	17
+2	32	26	98304	0	0	5.307089	3.799426	0.732531	20

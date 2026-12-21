@@ -1,0 +1,50 @@
+fragment(v_ndc : in F32x2, u_pan : uniform F32x2, u_aspect : uniform F32) -> F32x4
+_idris_t0 : F32 = v_ndc.x
+_idris_t1 : F32 = (_idris_t0 * u_aspect)
+_idris_t2 : F32 = (_idris_t1 * 2.0)
+_idris_t3 : F32 = u_pan.x
+_idris_t4 : F32 = (_idris_t2 + _idris_t3)
+_idris_t5 : F32 = v_ndc.y
+_idris_t6 : F32 = (_idris_t5 * 2.0)
+_idris_t7 : F32 = u_pan.y
+_idris_t8 : F32 = (_idris_t6 + _idris_t7)
+_idris_t9 : F32 = fract(_idris_t4)
+_idris_t10 : F32 = (_idris_t9 - 0.5)
+_idris_t11 : F32 = fract(_idris_t8)
+_idris_t12 : F32 = (_idris_t11 - 0.5)
+_idris_t13 : F32 = (_idris_t10 * _idris_t10)
+_idris_t14 : F32 = (_idris_t12 * _idris_t12)
+_idris_t15 : F32 = (_idris_t13 + _idris_t14)
+_idris_t16 : F32 = sqrt(_idris_t15)
+_idris_t17 : Bool = (_idris_t16 < 0.34)
+_idris_t18 : Bool = if _idris_t17 {
+  yield true
+} else {
+  yield false
+}
+_idris_t19 : F32 = if _idris_t18 {
+  yield 1.0
+} else {
+  yield 0.0
+}
+_idris_t20 : F32 = (_idris_t4 + _idris_t8)
+_idris_t21 : F32 = (_idris_t20 * 3.14159265359)
+_idris_t22 : F32 = sin(_idris_t21)
+_idris_t23 : F32 = (0.5 * _idris_t22)
+_idris_t24 : F32 = (0.5 + _idris_t23)
+_idris_t25 : F32 = (0.12 * _idris_t24)
+_idris_t26 : F32 = (0.72 + _idris_t25)
+_idris_t27 : F32 = (_idris_t19 * _idris_t26)
+_idris_t28 : F32 = (0.08 + _idris_t27)
+_idris_t29 : F32 = (0.1 * _idris_t24)
+_idris_t30 : F32 = (0.32 + _idris_t29)
+_idris_t31 : F32 = (_idris_t19 * _idris_t30)
+_idris_t32 : F32 = (0.12 + _idris_t31)
+_idris_t33 : F32 = (1.0 - _idris_t19)
+_idris_t34 : F32 = (0.1 * _idris_t24)
+_idris_t35 : F32 = (0.34 + _idris_t34)
+_idris_t36 : F32 = (_idris_t33 * _idris_t35)
+_idris_t37 : F32 = (0.2 + _idris_t36)
+_idris_t38 : F32x4 = vec4(_idris_t28, _idris_t32, _idris_t37, 1.0)
+return _idris_t38
+

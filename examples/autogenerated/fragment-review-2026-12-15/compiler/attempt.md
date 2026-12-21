@@ -1,0 +1,8 @@
+# Shader loop and interface review
+A small change to the checked BoundedLoopProbe should preserve the distinction between known shader primitives and unrelated declarations, even in recognized loop headers. Input is a finite scalar active count and a tail recursion with a zero start, bound four and a scalar sum. The exported function returns a four-component floating tuple. The accumulation is pure. The unit main performs no effects. An unrelated extern minF has no declared lowering, so expect rejection everywhere. Check non-loop, loop and qualified canonical loop separately. Check that only accepted interfaces produce valid GLSL. This uses the actual registered Idriç GLSL ES backend in its supported .idr source dialect.
+
+Additional interface check uses a condition of type Bool from either a uniform or a fragment input with a fully defined vec4 output. Check actual compilation by the GLES driver separately. Measure whether a static term count changes the cost of the otherwise identical Holomorphic loops. Keep zero initialization and the checked compiler's output intact. The two variants are only valid at counts 7 or 33 respectively. Test both modes with and without 26 factors.
+
+## Result
+
+The registered backend compiled OtherGuard and ForeignBound with the same output as BoundedLoopProbe. ForeignScalar failed as expected. Both Boolean entry tests failed during checked signature recovery. Handwritten controls test the driver separately. Both fixed-count comparisons ran without changing the generated loops by hand. See the sibling README and the issue snapshots for exact revisions, reproducible compiler options and observations. No language fallback was used to generate the checked shaders.

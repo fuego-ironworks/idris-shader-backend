@@ -1,0 +1,4 @@
+FAIL 0:4(1): error: illegal type for a varying variable
+0:4(1): error: fragment shader input cannot have type bool
+
+vendor=Mesa renderer=llvmpipe (LLVM 19.1.7, 256 bits) version=OpenGL ES 3.2 Mesa 25.0.7-2+deb13u1

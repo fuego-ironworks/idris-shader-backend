@@ -1,0 +1,40 @@
+BoundedLoopProbe code=0
+OtherGuard code=0
+ForeignBound code=0
+ForeignScalar code=1
+Error: GLSL ES backend: external primitive is not a canonical shader declaration: Example.ForeignScalar.minF
+BoolVarying code=1
+Error: GLSL ES backend: unsupported shader entry type Prelude.Basics.Bool
+BoolUniform code=1
+Error: GLSL ES backend: unsupported shader entry type Prelude.Basics.Bool
+CompilerSphere code=0
+ConwayWallpaper code=0
+HolomorphicLive code=0
+Fixed6 code=0
+Fixed32 code=0
+e2ee6a04dc62d6742d6cdc93174b92a2ca82998be83ae696144240786de82630  BoundedLoopProbe.frag
+814350abe0cf8bcb30aca02b3fd1abe2254aa299c5968281882565082573d7e4  CompilerSphere.frag
+4d1075ce2c4a68c96a061669f5d1b261f28e9cc1072411f3fc962e30d7c262d7  ConwayWallpaper.frag
+c7c282bc413b291731145f3818b457867e662576ca4eb073797d0db2c99f5e68  Fixed32.frag
+5e6ecbadedb7fe83eed34ce99037b6afc839b1f38cf8e0d67332744aedd6a2ae  Fixed6.frag
+e2ee6a04dc62d6742d6cdc93174b92a2ca82998be83ae696144240786de82630  ForeignBound.frag
+b5e1eb39b786434b5dd3972af142a9c21eba30ed5854c5fd96cf3701851ef80f  HolomorphicLive.frag
+e2ee6a04dc62d6742d6cdc93174b92a2ca82998be83ae696144240786de82630  OtherGuard.frag
+#version 300 es
+precision highp float;
+precision highp int;
+
+uniform float u_active;
+layout(location = 0) out vec4 _idris_fragColor;
+
+void main() {
+  float _idris_t0 = 0.0;
+  for (int _idris_t0_index = 0; _idris_t0_index < 4 && float(_idris_t0_index) < u_active; ++_idris_t0_index) {
+    float _idris_t1 = (float(_idris_t0_index) + 1.0);
+    float _idris_t2 = (_idris_t0 + float(_idris_t0_index));
+    _idris_t0 = _idris_t2;
+  }
+  vec4 _idris_t3 = vec4(_idris_t0, _idris_t0, _idris_t0, 1.0);
+  _idris_fragColor = _idris_t3;
+}
+
