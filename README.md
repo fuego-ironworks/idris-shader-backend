@@ -168,6 +168,19 @@ An operand-only branch may become a GLSL select; branch-local computations
 remain guarded. The broader indexed-access safety contract is still a
 separate unfinished boundary.
 
+For the bounded sum in `src/Example/BoundedLoopProbe.idr`, the backend
+replaces the entire guard with a fixed trip limit and a runtime comparison.
+It checks the resolved `Shader.Source.minF` external in either operand order.
+The comparison must be primitive Double less-than or the resolved
+`Prelude.EqOrd` method `<_Ord_Double`. For that method the compiler verifies
+the primitive, argument order and Boolean conversion in its definition.
+Integer and Double methods can both print as `Prelude.EqOrd.<`.
+
+At `u_active = 4` the probe sums 0 + 1 + 2 + 3. The qualified operator in
+`src/Test/Backend/AlternateComparison.idr` instead tests the next index and
+would sum 0 + 1 + 2. The compiler rejects that loop before emitting IR or
+GLSL. The registered backend tests check the diagnostic and both outputs.
+
 ## Build
 
 A self-hosting Idris 2 0.8.0 or newer installation is required, including its

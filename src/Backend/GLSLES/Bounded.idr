@@ -1,10 +1,12 @@
 module Backend.GLSLES.Bounded
 
+import Backend.GLSLES.Boolean
+import Backend.GLSLES.Declarations
 import Compiler.ANF
 import Core.Name
 import Core.TT
+import Data.Either
 import Data.List
-import Data.String
 import Data.Vect
 
 %default covering
@@ -56,127 +58,114 @@ naturalBound value =
               then Just candidate
               else Nothing
 
-matchMinBound : Administrative_Normal_Form -> Maybe (Int, Nat)
-matchMinBound expression =
-  let (bindings, terminal) = peelLets expression in
-  case terminal of
-    Administrative_Normal_Form_External_Primitive _ _ primitive [left, right] =>
-      if nameRoot primitive == "minF"
-         then case (floatConstant bindings left, floatConstant bindings right) of
-                (Nothing, Just maximum) => do
-                  active <- localNumber left
-                  bound <- naturalBound maximum
-                  Just (active, bound)
-                (Just maximum, Nothing) => do
-                  active <- localNumber right
-                  bound <- naturalBound maximum
-                  Just (active, bound)
-                _ => Nothing
-         else Nothing
-    _ => Nothing
+data ComparisonSource = PrimitiveLessThan | NamedComparison Name
 
-boundExpression : Bindings -> Administrative_Normal_Form_Variable -> Maybe Administrative_Normal_Form
-boundExpression bindings (Administrative_Normal_Form_Local_Variable variable) = lookupBinding variable bindings
-boundExpression _ Administrative_Normal_Form_Erased_Variable = Nothing
+record LoopGuard where
+  constructor MkLoopGuard
+  comparisonSource : ComparisonSource
+  capFunction : Name
+  indexParameter : Int
+  activeParameter : Int
+  maximum : Nat
 
-||| Interface-method names may reach Administrative_Normal_Form wrapped in a display-name constructor.
-||| `nameRoot` intentionally ignores that display spelling, so accept the
-||| canonical qualified spelling as well as an ordinary root name.
-isLessThanName : Name -> Bool
-isLessThanName name =
-  nameRoot name == "<" || show name == "<" || isSuffixOf ".<" (show name)
+||| Recognize the candidate's data flow first. A nonrecursive helper with
+||| a similar condition must still be lowered as an ordinary function.
+matchGuard : Administrative_Normal_Form -> Maybe LoopGuard
+matchGuard (Administrative_Normal_Form_Binding _ bound cap comparison) = do
+  (source, index, argument) <- comparisonOperands comparison
+  guard (argument == Administrative_Normal_Form_Local_Variable bound)
+  indexParameter <- localNumber index
+  (primitive, active, maximum) <- capOperands cap
+  Just (MkLoopGuard source primitive indexParameter active maximum)
+  where
+    comparisonOperands : Administrative_Normal_Form ->
+      Maybe (ComparisonSource, Administrative_Normal_Form_Variable, Administrative_Normal_Form_Variable)
+    comparisonOperands (Administrative_Normal_Form_Primitive_Operation _ Nothing (LT DoubleType) [index, limit]) =
+      Just (PrimitiveLessThan, index, limit)
+    comparisonOperands (Administrative_Normal_Form_Named_Function_Application _ Nothing name [index, limit]) =
+      Just (NamedComparison name, index, limit)
+    comparisonOperands _ = Nothing
 
-matchLessThan : Administrative_Normal_Form -> Maybe (Int, Int, Nat)
-matchLessThan expression =
-  let (bindings, terminal) = peelLets expression in
-  case terminal of
-    Administrative_Normal_Form_Named_Function_Application _ _ comparison [index, bound] =>
-      if isLessThanName comparison
-         then do
-           indexParameter <- localNumber index
-           boundValue <- boundExpression bindings bound
-           (activeParameter, maximum) <- matchMinBound boundValue
-           Just (indexParameter, activeParameter, maximum)
-         else Nothing
-    Administrative_Normal_Form_Primitive_Operation _ _ (LT DoubleType) arguments =>
-      case toList arguments of
-        [index, bound] => do
-          indexParameter <- localNumber index
-          boundValue <- boundExpression bindings bound
-          (activeParameter, maximum) <- matchMinBound boundValue
-          Just (indexParameter, activeParameter, maximum)
-        _ => Nothing
-    _ => Nothing
+    capOperands : Administrative_Normal_Form -> Maybe (Name, Int, Nat)
+    capOperands (Administrative_Normal_Form_Binding _ constant
+                   (Administrative_Normal_Form_Primitive_Value _ (Db value))
+                   (Administrative_Normal_Form_External_Primitive _ Nothing primitive [left, right])) = do
+      maximum <- naturalBound value
+      let limit = Administrative_Normal_Form_Local_Variable constant
+      active <- if left == limit then localNumber right
+                else if right == limit then localNumber left
+                else Nothing
+      Just (primitive, active, maximum)
+    capOperands _ = Nothing
+matchGuard _ = Nothing
 
-boolConstant : Constant -> Maybe Bool
-boolConstant (I 0) = Just False
-boolConstant (I 1) = Just True
-boolConstant (I8 0) = Just False
-boolConstant (I8 1) = Just True
-boolConstant (I16 0) = Just False
-boolConstant (I16 1) = Just True
-boolConstant (I32 0) = Just False
-boolConstant (I32 1) = Just True
-boolConstant (I64 0) = Just False
-boolConstant (I64 1) = Just True
-boolConstant (BI 0) = Just False
-boolConstant (BI 1) = Just True
-boolConstant (B8 0) = Just False
-boolConstant (B8 1) = Just True
-boolConstant (B16 0) = Just False
-boolConstant (B16 1) = Just True
-boolConstant (B32 0) = Just False
-boolConstant (B32 1) = Just True
-boolConstant (B64 0) = Just False
-boolConstant (B64 1) = Just True
-boolConstant _ = Nothing
+||| The Double method returns intToBool (prim__lt_Double left right).
+||| Check the conversion on the comparison result, including its polarity.
+preservesTruth : Int -> Administrative_Normal_Form -> Bool
+preservesTruth result (Administrative_Normal_Form_Constant_Case _ scrutinee alternatives fallback) =
+  scrutinee == Administrative_Normal_Form_Local_Variable result &&
+  case constantBranches alternatives fallback of
+    Right (Administrative_Normal_Form_Primitive_Value _ yes,
+           Administrative_Normal_Form_Primitive_Value _ no) =>
+      boolConstant yes == Just True && boolConstant no == Just False
+    _ => False
+preservesTruth _ _ = False
 
-findConstBranch : Bool -> List Administrative_Normal_Form_Constant_Alternative -> Maybe Administrative_Normal_Form
-findConstBranch _ [] = Nothing
-findConstBranch wanted (Make_Administrative_Normal_Form_Constant_Alternative constant body :: rest) =
-  case boolConstant constant of
-    Just actual => if wanted == actual then Just body else findConstBranch wanted rest
-    Nothing => findConstBranch wanted rest
+implementsDoubleLessThan : Administrative_Normal_Form_Definition -> Bool
+implementsDoubleLessThan (Make_Administrative_Normal_Form_Function [left, right]
+    (Administrative_Normal_Form_Binding _ result
+      (Administrative_Normal_Form_Primitive_Operation _ Nothing (LT DoubleType) [first, second])
+      conversion)) =
+  first == Administrative_Normal_Form_Local_Variable left &&
+  second == Administrative_Normal_Form_Local_Variable right &&
+  preservesTruth result conversion
+implementsDoubleLessThan _ = False
 
-findConBranch : Bool -> List Administrative_Normal_Form_Constructor_Alternative -> Maybe Administrative_Normal_Form
-findConBranch _ [] = Nothing
-findConBranch wanted (Make_Administrative_Normal_Form_Constructor_Alternative name _ _ _ body :: rest) =
-  case nameRoot name of
-    "False" => if not wanted then Just body else findConBranch wanted rest
-    "True" => if wanted then Just body else findConBranch wanted rest
-    _ => findConBranch wanted rest
+public export
+LookupDefinition : Type
+LookupDefinition = Name -> Maybe Administrative_Normal_Form_Definition
 
-matchCase : Administrative_Normal_Form -> Maybe (Administrative_Normal_Form, Administrative_Normal_Form, Administrative_Normal_Form)
-matchCase expression =
-  let (bindings, terminal) = peelLets expression in
-  case terminal of
-    Administrative_Normal_Form_Constant_Case _ scrutinee alternatives defaultBranch => do
-      condition <- boundExpression bindings scrutinee
-      let falseBranch = case findConstBranch False alternatives of
-                             Just body => Just body
-                             Nothing => defaultBranch
-      let trueBranch = case findConstBranch True alternatives of
-                            Just body => Just body
-                            Nothing => defaultBranch
-      falseBody <- falseBranch
-      trueBody <- trueBranch
-      Just (condition, trueBody, falseBody)
-    Administrative_Normal_Form_Constructor_Case _ scrutinee alternatives defaultBranch => do
-      condition <- boundExpression bindings scrutinee
-      let falseBranch = case findConBranch False alternatives of
-                             Just body => Just body
-                             Nothing => defaultBranch
-      let trueBranch = case findConBranch True alternatives of
-                            Just body => Just body
-                            Nothing => defaultBranch
-      falseBody <- falseBranch
-      trueBody <- trueBranch
-      Just (condition, trueBody, falseBody)
-    _ => Nothing
+checkComparison : LookupDefinition -> ComparisonSource -> Either String ()
+checkComparison _ PrimitiveLessThan = Right ()
+checkComparison resolve (NamedComparison name) =
+  if isDeclaration "Prelude.EqOrd" "<_Ord_Double" name &&
+     maybe False implementsDoubleLessThan (resolve name)
+     then Right ()
+     else Left ("unsupported bounded-loop comparison: " ++ describe name)
+  where
+    describe : Name -> String
+    describe method =
+      let resolved = declarationName method in
+      if method == resolved then show method
+      else show method ++ " (resolved as " ++ show resolved ++ ")"
 
-stateReturn : Administrative_Normal_Form -> Maybe Int
-stateReturn (Administrative_Normal_Form_Variable_Expression _ (Administrative_Normal_Form_Local_Variable variable)) = Just variable
-stateReturn _ = Nothing
+checkGuard : LookupDefinition -> LoopGuard -> Either String ()
+checkGuard resolve candidate = do
+  primitive <- shaderPrimitive (capFunction candidate)
+  if primitive == "minF"
+     then checkComparison resolve (comparisonSource candidate)
+     else Left ("unsupported bounded-loop cap: " ++ show (capFunction candidate))
+
+matchCase : Administrative_Normal_Form -> Maybe (LoopGuard, Administrative_Normal_Form, Int)
+matchCase (Administrative_Normal_Form_Binding _ result condition branches) = do
+  candidate <- matchGuard condition
+  (step, done) <- matchBranches result branches
+  state <- stateReturn done
+  Just (candidate, step, state)
+  where
+    matchBranches : Int -> Administrative_Normal_Form -> Maybe Branches
+    matchBranches result (Administrative_Normal_Form_Constant_Case _ scrutinee alternatives fallback) = do
+      guard (localNumber scrutinee == Just result)
+      getRight (constantBranches alternatives fallback)
+    matchBranches result (Administrative_Normal_Form_Constructor_Case _ scrutinee alternatives fallback) = do
+      guard (localNumber scrutinee == Just result)
+      getRight (constructorBranches alternatives fallback)
+    matchBranches _ _ = Nothing
+
+    stateReturn : Administrative_Normal_Form -> Maybe Int
+    stateReturn (Administrative_Normal_Form_Variable_Expression _ variable) = localNumber variable
+    stateReturn _ = Nothing
+matchCase _ = Nothing
 
 argumentFor : Int -> List Int -> List Administrative_Normal_Form_Variable -> Maybe Administrative_Normal_Form_Variable
 argumentFor _ [] [] = Nothing
@@ -208,43 +197,43 @@ matchIncrement indexParameter bindings (Administrative_Normal_Form_Local_Variabl
   case lookupBinding variable bindings of
     Nothing => False
     Just expression =>
-      let (innerBindings, terminal) = peelLets expression in
+      let (innerBindings, terminal) = peelLets expression
+          index = Administrative_Normal_Form_Local_Variable indexParameter in
       case terminal of
-        Administrative_Normal_Form_Primitive_Operation _ _ (Add DoubleType) arguments =>
-          case toList arguments of
-            [left, right] =>
-              (left == Administrative_Normal_Form_Local_Variable indexParameter && isOne innerBindings right) ||
-              (right == Administrative_Normal_Form_Local_Variable indexParameter && isOne innerBindings left)
-            _ => False
+        Administrative_Normal_Form_Primitive_Operation _ Nothing (Add DoubleType) [left, right] =>
+          (left == index && isOne innerBindings right) ||
+          (right == index && isOne innerBindings left)
         _ => False
 matchIncrement _ _ Administrative_Normal_Form_Erased_Variable = False
 
+validParameters : List Int -> Int -> Int -> Int -> Bool
+validParameters params index state active =
+  index /= state && index /= active && state /= active &&
+  elem index params && elem state params && elem active params
+
+isIterationStep : Name -> List Int -> Int -> Int -> Administrative_Normal_Form -> Bool
+isIterationStep self params index state step =
+  let (bindings, terminal) = peelLets step in
+  case terminal of
+    Administrative_Normal_Form_Named_Function_Application _ Nothing called arguments =>
+      called == self && sameInvariantArguments index state params arguments &&
+      maybe False (matchIncrement index bindings) (argumentFor index params arguments)
+    _ => False
+
+||| Only a tail call carrying the state back to this function can become
+||| a loop. Once recognized, prove the operations we are about to erase.
 public export
-matchBoundedLoop : Name -> Administrative_Normal_Form_Definition -> Maybe BoundedLoopShape
-matchBoundedLoop self (Make_Administrative_Normal_Form_Function params body) = do
-  (condition, trueBody, falseBody) <- matchCase body
-  (indexParameter, activeParameter, maximum) <- matchLessThan condition
-  stateParameter <- stateReturn falseBody
-  if indexParameter == stateParameter ||
-     indexParameter == activeParameter ||
-     stateParameter == activeParameter ||
-     not (elem indexParameter params) ||
-     not (elem stateParameter params) ||
-     not (elem activeParameter params)
-     then Nothing
-     else pure ()
-  let (bodyBindings, terminal) = peelLets trueBody
-  recursiveArguments <- case terminal of
-    Administrative_Normal_Form_Named_Function_Application _ _ called arguments =>
-      if called == self then Just arguments else Nothing
-    _ => Nothing
-  if sameInvariantArguments indexParameter stateParameter params recursiveArguments
-     then pure ()
-     else Nothing
-  nextIndex <- argumentFor indexParameter params recursiveArguments
-  if matchIncrement indexParameter bodyBindings nextIndex
-     then pure ()
-     else Nothing
-  Just (MkBoundedLoopShape params indexParameter stateParameter
-                           activeParameter maximum trueBody)
-matchBoundedLoop _ _ = Nothing
+matchBoundedLoop : LookupDefinition -> Name -> Administrative_Normal_Form_Definition ->
+                   Either String (Maybe BoundedLoopShape)
+matchBoundedLoop resolve self (Make_Administrative_Normal_Form_Function params body) = do
+  Just (candidate, step, state) <- pure (matchCase body)
+    | Nothing => Right Nothing
+  let index = indexParameter candidate
+  let active = activeParameter candidate
+  if validParameters params index state active &&
+     isIterationStep self params index state step
+     then do
+       checkGuard resolve candidate
+       Right (Just (MkBoundedLoopShape params index state active (maximum candidate) step))
+     else Right Nothing
+matchBoundedLoop _ _ _ = Right Nothing

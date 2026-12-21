@@ -39,6 +39,56 @@ def validate_fragment(path ∈ object) → None:
             cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         require(status(result) == 0, "GLSL validator rejected " + str(path) + ":\n" + output(result))
 
+def compile_probe(source ∈ str, directory ∈ object, name ∈ str) → object:
+    ir ∈ object ← directory.joinpath(name + ".ir")
+    anf ∈ object ← directory.joinpath(name + ".anf")
+    result ∈ object ← compile_source(source, directory, name,
+        ["--directive", "dump-anf=" + str(anf), "--directive", "dump-ir=" + str(ir)])
+    require(anf.is_file(), name + " did not reach the registered backend:\n" + output(result))
+    return result
+
+def check_loop_controls(directory ∈ object) → None:
+    original ∈ object ← compile_probe("src/Example/BoundedLoopProbe.idr", directory, "original")
+    require(status(original) == 0, output(original))
+    ir ∈ str ← directory.joinpath("original.ir").read_text()
+    fragment ∈ str ← directory.joinpath("original.frag").read_text()
+    loops ∈ int ← ir.count("bounded-loop")
+    require(loops == 1 and "< 4 active < u_active" in ir,
+            "original probe lost the bounded sum")
+    for name in ["PrimitiveComparison", "QualifiedComparison"]:
+        result ∈ object ← compile_probe("src/Test/Backend/" + name + ".idr", directory, name)
+        require(status(result) == 0, name + " failed:\n" + output(result))
+        actual_ir ∈ str ← directory.joinpath(name + ".ir").read_text()
+        actual_fragment ∈ str ← directory.joinpath(name + ".frag").read_text()
+        require(actual_ir == ir, name + " changed the loop IR")
+        require(actual_fragment == fragment, name + " changed GLSL")
+    boolean ∈ object ← compile_probe("src/Test/Backend/PreludeBoolean.idr", directory, "boolean")
+    require(status(boolean) == 0, output(boolean))
+    boolean_ir ∈ str ← directory.joinpath("boolean.ir").read_text()
+    require("yield true" in boolean_ir and "yield false" in boolean_ir, "lost the Boolean branch")
+    require(directory.joinpath("boolean.frag").is_file(), "missing Boolean fragment")
+
+def check_guard_refusals(directory ∈ object) → None:
+    comparison ∈ str ← "unsupported bounded-loop comparison: Test.Backend."
+    external ∈ str ← "external primitive is not a canonical shader declaration: Test.Backend.AlternateMinimum.minF"
+    constructor ∈ str ← "heap-shaped constructor values are not supported in shaders: Test.Backend.AlternateBoolean.Alternate."
+    cases ∈ list[tuple[str, str]] ← [
+        ("AlternateComparison", comparison + "AlternateComparison.Alternate.(<)"),
+        ("AlternateOrd", comparison + "AlternateOrd.<"),
+        ("MaximumBound", "unsupported bounded-loop cap: Shader.Source.maxF"),
+        ("AlternateBound", external),
+        ("AlternateExternal", external),
+        ("AlternateBoolean", constructor)]
+    for fixture in cases:
+        name ∈ str ← fixture[0]
+        diagnostic ∈ str ← fixture[1]
+        result ∈ object ← compile_probe("src/Test/Backend/" + name + ".idr", directory, name)
+        require(status(result) != 0, name + " silently compiled")
+        require("Error: GLSL ES backend: " + diagnostic in output(result),
+                name + " had the wrong diagnostic:\n" + output(result))
+        for suffix in [".frag", ".ir"]:
+            require(not directory.joinpath(name + suffix).exists(), name + " left a usable " + suffix)
+
 def main() → int:
     require(BACKEND.is_file(), "backend executable is missing; run make backend")
     expected_shader ∈ object ← ROOT.joinpath("generated", "compiler-sphere.frag")
@@ -47,6 +97,9 @@ def main() → int:
     reveal_expected_ir_path ∈ object ← ROOT.joinpath("generated", "disc-reveal.ir")
     with tempfile.TemporaryDirectory(prefix="idris-glsles-") as directory:
         temporary ∈ object ← Path(directory)
+        check_loop_controls(temporary)
+        check_guard_refusals(temporary)
+        print("bounded-loop declaration and Boolean checks passed")
         ir_dump ∈ object ← temporary.joinpath("compiler-sphere.ir")
         good ∈ object ← compile_source("src/Example/CompilerSphere.idr", temporary,
                                       "compiler-sphere", ["--directive", "dump-ir=" + str(ir_dump)])

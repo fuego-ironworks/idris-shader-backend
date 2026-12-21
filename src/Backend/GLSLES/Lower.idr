@@ -1,6 +1,8 @@
 module Backend.GLSLES.Lower
 
+import Backend.GLSLES.Boolean
 import Backend.GLSLES.Bounded
+import Backend.GLSLES.Declarations
 import Backend.GLSLES.IR
 import Compiler.ANF
 import Core.Name
@@ -281,12 +283,8 @@ coordinatePairing values = do
 lowerExtPrim : Env -> Name -> List Administrative_Normal_Form_Variable -> Lower SomeOperand
 lowerExtPrim env primitive arguments = do
   values <- liftEither (resolveRuntimeArgs env arguments)
-  let primitiveName = nameRoot primitive
-  if show primitive /= "Shader.Source." ++ primitiveName &&
-     show primitive /= "Shader.Coordinates." ++ primitiveName
-    then failLower ("external primitive is not a canonical shader declaration: " ++ show primitive)
-    else pure ()
-  case nameRoot primitive of
+  primitiveName <- liftEither (shaderPrimitive primitive)
+  case primitiveName of
     "coordinate_pairing" => coordinatePairing values
     "array_at" => arrayIndex values
     "int_to_double" => intToFloat values
@@ -364,44 +362,6 @@ statementArraysSafe maximum indexName
   all (statementArraysSafe maximum indexName) thenStatements &&
   all (statementArraysSafe maximum indexName) elseStatements
 statementArraysSafe _ _ (SBoundedLoop _ _ _ _ _ _ _ _ _) = False
-
-boolConstant : Constant -> Maybe Bool
-boolConstant (I 0) = Just False
-boolConstant (I 1) = Just True
-boolConstant (I8 0) = Just False
-boolConstant (I8 1) = Just True
-boolConstant (I16 0) = Just False
-boolConstant (I16 1) = Just True
-boolConstant (I32 0) = Just False
-boolConstant (I32 1) = Just True
-boolConstant (I64 0) = Just False
-boolConstant (I64 1) = Just True
-boolConstant (BI 0) = Just False
-boolConstant (BI 1) = Just True
-boolConstant (B8 0) = Just False
-boolConstant (B8 1) = Just True
-boolConstant (B16 0) = Just False
-boolConstant (B16 1) = Just True
-boolConstant (B32 0) = Just False
-boolConstant (B32 1) = Just True
-boolConstant (B64 0) = Just False
-boolConstant (B64 1) = Just True
-boolConstant _ = Nothing
-
-findConstBranch : Bool -> List Administrative_Normal_Form_Constant_Alternative -> Maybe Administrative_Normal_Form
-findConstBranch _ [] = Nothing
-findConstBranch wanted (Make_Administrative_Normal_Form_Constant_Alternative constant body :: rest) =
-  case boolConstant constant of
-    Just actual => if wanted == actual then Just body else findConstBranch wanted rest
-    Nothing => findConstBranch wanted rest
-
-findConBranch : Bool -> List Administrative_Normal_Form_Constructor_Alternative -> Maybe Administrative_Normal_Form
-findConBranch _ [] = Nothing
-findConBranch wanted (Make_Administrative_Normal_Form_Constructor_Alternative name _ _ _ body :: rest) =
-  case nameRoot name of
-    "False" => if not wanted then Just body else findConBranch wanted rest
-    "True" => if wanted then Just body else findConBranch wanted rest
-    _ => findConBranch wanted rest
 
 mutual
   lowerLoopBody : ShaderDefs -> List Name -> Env -> Name ->
@@ -482,7 +442,8 @@ mutual
     case definition of
       Make_Administrative_Normal_Form_Function params body => do
         callEnv <- liftEither (bindArguments params values)
-        case matchBoundedLoop name definition of
+        loop <- liftEither (matchBoundedLoop (\called => findDef called definitions) name definition)
+        case loop of
           Just shape => lowerBoundedCall definitions stack name shape callEnv
           Nothing => lowerANF definitions (name :: stack) callEnv body
       _ => failLower ("shader call does not name a first-order function: " ++ show name)
@@ -517,16 +478,7 @@ mutual
   lowerConstCase definitions stack env scrutinee alternatives defaultBranch = do
     conditionValue <- liftEither (resolveVar env scrutinee)
     condition <- liftEither (expectBool conditionValue)
-    let falseBranch = case findConstBranch False alternatives of
-                           Just body => Just body
-                           Nothing => defaultBranch
-    let trueBranch = case findConstBranch True alternatives of
-                          Just body => Just body
-                          Nothing => defaultBranch
-    Just falseBody <- pure falseBranch
-      | Nothing => failLower "boolean case has no false/default branch"
-    Just trueBody <- pure trueBranch
-      | Nothing => failLower "boolean case has no true/default branch"
+    (trueBody, falseBody) <- liftEither (constantBranches alternatives defaultBranch)
     lowerStructuredCase definitions stack env condition trueBody falseBody
 
   lowerConCase : ShaderDefs -> List Name -> Env -> Administrative_Normal_Form_Variable ->
@@ -534,16 +486,7 @@ mutual
   lowerConCase definitions stack env scrutinee alternatives defaultBranch = do
     conditionValue <- liftEither (resolveVar env scrutinee)
     condition <- liftEither (expectBool conditionValue)
-    let falseBranch = case findConBranch False alternatives of
-                           Just body => Just body
-                           Nothing => defaultBranch
-    let trueBranch = case findConBranch True alternatives of
-                          Just body => Just body
-                          Nothing => defaultBranch
-    Just falseBody <- pure falseBranch
-      | Nothing => failLower "boolean case has no false/default branch"
-    Just trueBody <- pure trueBranch
-      | Nothing => failLower "boolean case has no true/default branch"
+    (trueBody, falseBody) <- liftEither (constructorBranches alternatives defaultBranch)
     lowerStructuredCase definitions stack env condition trueBody falseBody
 
   lowerANF : ShaderDefs -> List Name -> Env -> Administrative_Normal_Form -> Lower SomeOperand
@@ -566,10 +509,10 @@ mutual
     lowerConstCase definitions stack env scrutinee alternatives defaultBranch
   lowerANF definitions stack env (Administrative_Normal_Form_Constructor_Case _ scrutinee alternatives defaultBranch) =
     lowerConCase definitions stack env scrutinee alternatives defaultBranch
-  lowerANF _ _ _ (Administrative_Normal_Form_Constructor_Value _ name _ _ []) = case nameRoot name of
-    "False" => pure (PackOperand TBool (OBool False))
-    "True" => pure (PackOperand TBool (OBool True))
-    _ => failLower ("heap-shaped constructor values are not supported in shaders: " ++ show name)
+  lowerANF _ _ _ (Administrative_Normal_Form_Constructor_Value _ name _ _ []) =
+    case booleanConstructor name of
+      Just value => pure (PackOperand TBool (OBool value))
+      Nothing => failLower ("heap-shaped constructor values are not supported in shaders: " ++ show name)
   lowerANF _ _ _ (Administrative_Normal_Form_Constructor_Value _ name _ _ _) =
     failLower ("heap-shaped constructor values are not supported in shaders: " ++ show name)
   lowerANF _ _ _ (Administrative_Normal_Form_Partial_Application _ name _ _) =
