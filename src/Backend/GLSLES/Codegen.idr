@@ -97,13 +97,21 @@ prepareExportedShader group defs term = do
   entryName <- toFullNames resolvedName
   pure (MkExportedShader entryName annotation (anf compilation))
 
+||| Keep the checked source type alongside the interface. Lowering erases
+||| distinctions such as vector and covector coordinates with the same packing.
+checkShaderEntry : Ref Ctxt Defs -> ExportedShader -> Core (EntrySpec, ClosedTerm)
+checkShaderEntry defs shader = do
+  annotation <- fromEither (parseRawEntry (shaderExportAnnotation shader))
+  sourceType <- entryType {c = defs} (shaderEntryName shader)
+  (argumentTypes, resultType) <- fromEither (shaderSignature sourceType)
+  entry <- fromEither (makeEntrySpec annotation argumentTypes resultType)
+  pure (entry, sourceType)
+
 public export
 checkShaderInterface : Ref Ctxt Defs -> ExportedShader -> Core EntrySpec
 checkShaderInterface defs shader = do
-  raw <- fromEither (parseRawEntry (shaderExportAnnotation shader))
-  signature <- entryType {c = defs} (shaderEntryName shader)
-  (argumentTypes, resultType) <- fromEither (shaderSignature signature)
-  fromEither (makeEntrySpec raw argumentTypes resultType)
+  (entry, _) <- checkShaderEntry defs shader
+  pure entry
 
 public export
 lowerExportedShader : EntrySpec -> ExportedShader -> Core FragmentProgram
@@ -124,45 +132,51 @@ writeRequestedIR requestedDirectives width program =
       renderedIR <- fromEither (dumpFragmentIRWithWidth width program)
       writeShader path renderedIR
 
-writeFragmentOutput :
-  List String ->
-  FloatWidth ->
-  String ->
-  String ->
-  FragmentProgram ->
-  Core String
-writeFragmentOutput requestedDirectives width outputDir outfile program = do
-  precision <- fromEither (selectedFloatPrecision width requestedDirectives)
-  source <- fromEither (emitFragmentWithPrecision precision program)
-  let output = outputDir ++ "/" ++ outfile ++ ".frag"
-  writeShader output source
-  pure output
-
+||| Write each diagnostic at the stage it describes so it remains available
+||| when a subsequent stage rejects the shader.
 public export
 compileGLSLES :
   Ref Ctxt Defs ->
   Ref Syn SyntaxInfo ->
   (tmpDir : String) -> (outputDir : String) ->
   ClosedTerm -> (outfile : String) -> Core (Maybe String)
-compileGLSLES defs syn tmpDir outputDir term outfile = do
+compileGLSLES defs _ _ outputDir term outfile = do
   shader <- prepareExportedShader "glsles" defs term
-  spec <- checkShaderInterface defs shader
-  checkedSourceType <- entryType {c = defs} (shaderEntryName shader)
-  checkedSchema <- fromEither (checkedSourceSchema checkedSourceType)
-  writeShader (outputDir ++ "/" ++ outfile ++ ".source-interface")
-    ("schema=checked-shader-source-v1\n" ++ checkedSchema ++
-     "arithmetic=shader-profile-approximation; source Double does not promise binary64\n")
+  (entry, sourceType) <- checkShaderEntry defs shader
+  writeSourceInterface sourceType
   session <- getSession {c = defs}
-  let requestedDirectives = directives session
-  case directiveValue "dump-anf=" requestedDirectives of
-    Nothing => pure ()
-    Just "" => backendError "dump-anf directive requires a path"
-    Just path => writeShader path (renderANFDefinitions (shaderDefinitions shader))
-  program <- lowerExportedShader spec shader
-  width <- fromEither (selectedFloatWidth requestedDirectives)
-  writeRequestedIR requestedDirectives width program
-  output <- writeFragmentOutput requestedDirectives width outputDir outfile program
-  pure (Just output)
+  let requested = directives session
+  writeRequestedANF requested shader
+  program <- lowerExportedShader entry shader
+  width <- fromEither (selectedFloatWidth requested)
+  writeRequestedIR requested width program
+  fragmentPath <- writeFragmentOutput requested width program
+  pure (Just fragmentPath)
+  where
+    outputStem : String
+    outputStem = outputDir ++ "/" ++ outfile
+
+    writeSourceInterface : ClosedTerm -> Core ()
+    writeSourceInterface sourceType = do
+      schema <- fromEither (checkedSourceSchema sourceType)
+      writeShader (outputStem ++ ".source-interface")
+        ("schema=checked-shader-source-v1\n" ++ schema ++
+         "arithmetic=shader-profile-approximation; source Double does not promise binary64\n")
+
+    writeRequestedANF : List String -> ExportedShader -> Core ()
+    writeRequestedANF requested shader =
+      case directiveValue "dump-anf=" requested of
+        Nothing => pure ()
+        Just "" => backendError "dump-anf directive requires a path"
+        Just path => writeShader path (renderANFDefinitions (shaderDefinitions shader))
+
+    writeFragmentOutput : List String -> FloatWidth -> FragmentProgram -> Core String
+    writeFragmentOutput requested width program = do
+      precision <- fromEither (selectedFloatPrecision width requested)
+      source <- fromEither (emitFragmentWithPrecision precision program)
+      let fragmentPath = outputStem ++ ".frag"
+      writeShader fragmentPath source
+      pure fragmentPath
 
 public export
 executeGLSLES :
