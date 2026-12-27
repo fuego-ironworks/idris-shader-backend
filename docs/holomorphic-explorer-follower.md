@@ -2,7 +2,7 @@
 
 ## Scope
 
-[`isomorphismes/analytic-continuation`](https://github.com/isomorphismes/holomorphic/blob/holomorphic/docs/holomorphic-mathematical-contract.md) owns the live mathematical object
+[`isomorphismes/holomorphic`](https://github.com/isomorphismes/holomorphic/blob/holomorphic/docs/holomorphic-mathematical-contract.md) owns the live mathematical object
 
 ```text
 f(z) = R(z) exp(q(z)),
