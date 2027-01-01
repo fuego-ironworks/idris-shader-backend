@@ -1,0 +1,100 @@
+"""Inspect the actual PowerVR workflow and tar payloads without publishing."""
+from pathlib import Path
+from typing import Any
+from builtins import ValueError, dict, list, sorted
+from operator import contains
+import hashlib
+import sys
+import tarfile
+import yaml
+
+
+def require(condition ∈ bool, reason ∈ str) → None:
+    if not condition:
+        raise ValueError(reason)
+
+
+def routes() → None:
+    path ∈ str ← ".github/workflows/powervr-android-runners.yml"
+    document ∈ dict[str, Any] ← yaml.load(Path(path).read_text(), Loader=yaml.BaseLoader)
+    triggers ∈ dict[str, Any] ← document["on"]
+    jobs ∈ dict[str, Any] ← document["jobs"]
+    job ∈ dict[str, Any] ← jobs["package-android-runners"]
+    require(set(jobs) == set(["compilers", "package-android-runners"]), "review changed workflow graph")
+    require(job["needs"] == "compilers" and not contains(job, "if") and not contains(jobs["compilers"], "if"), "unexpected packaging predicate")
+    steps ∈ list[dict[str, Any]] ← job["steps"]
+    require(steps[-2]["name"] == "Inspect the two runner archives" and not contains(steps[-2], "if"), "missing archive check")
+    require(steps[-1]["if"] == "github.event_name != 'pull_request'", "review publication predicate")
+    for step in steps[:-1]:
+        require(not contains(str(step.get("run", "")), "gh release"), "publication outside final step")
+    for event in ["push", "pull_request"]:
+        rule ∈ dict[str, Any] ← triggers[event]
+        require(set(rule) == set(["branches"]) and rule["branches"] == ["idris-shader-backend"], "unexpected branch filter")
+        for branch in ["idris-shader-backend", "main", "other"]:
+            selected ∈ bool ← contains(rule["branches"], branch)
+            require(selected == (branch == "idris-shader-backend"), "trigger mismatch")
+            publish ∈ bool ← selected and event != "pull_request"
+            require(publish == (event == "push" and branch == "idris-shader-backend"), "wrong publication decision")
+            print(event, branch, "package", selected, "publish", publish)
+
+
+def verify(payload ∈ dict[str, bytes], target ∈ str, abi ∈ str, source ∈ str) → None:
+    prefix ∈ str ← "share/powervr/"
+    require(payload[prefix + "package-target"] == bytes((target + "\n").encode()), "wrong target")
+    require(payload[prefix + "package-abi"] == bytes((abi + "\n").encode()), "wrong ABI")
+    require(payload[prefix + "source-commit"] == bytes((source + "\n").encode()), "wrong source")
+    require(payload["bin/powervr-accept"] == bytes(Path("tools/accept_powervr_android.sh").read_bytes()), "wrong entrypoint")
+    runner ∈ bytes ← payload["libexec/powervr-primitives"]
+    machine ∈ int ← 40 if target == "phone" else 183
+    bits ∈ int ← 1 if target == "phone" else 2
+    require(len(runner) > 64 and runner[:4] == b"\x7fELF" and runner[4] == bits and runner[5] == 1 and int(int.from_bytes(runner[18:20], "little")) == machine, "wrong runner machine")
+    checked ∈ list[str] ← []
+    manifest ∈ str ← prefix + "manifest.sha256"
+    rows ∈ list[str] ← payload[manifest].decode().splitlines()
+    for row in rows:
+        parts ∈ list[str] ← row.split("  ")
+        require(len(parts) == 2 and parts[0] == str(hashlib.sha256(payload[parts[1]]).hexdigest()), "bad payload digest")
+        checked.append(parts[1])
+    checked.append(manifest)
+    listed ∈ list[str] ← sorted(checked)
+    packed ∈ list[str] ← sorted(payload)
+    require(listed == packed, "manifest coverage")
+    shaders ∈ list[str] ← []
+    for name in payload:
+        if name.startswith("generated/"):
+            require(name.endswith(".frag") and payload[name] == bytes(Path(name).read_bytes()), "wrong shader")
+            shaders.append(name)
+    require(len(shaders) == 6, "missing shader")
+
+
+def archive(target ∈ str, abi ∈ str, source ∈ str) → None:
+    path ∈ str ← "dist/powervr-runner-" + target + "-" + abi + ".tar.gz"
+    digest ∈ str ← hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    require(str(Path(path + ".sha256").read_text()) == digest + "  " + path + "\n", "wrong archive digest")
+    payload ∈ dict[str, bytes] ← {}
+    with tarfile.open(path, "r:gz") as package:
+        members ∈ list[Any] ← package.getmembers()
+        for item in members:
+            if item.isdir():
+                continue
+            key ∈ str ← str(item.name).removeprefix("./")
+            require(item.isfile() and not contains(payload, key) and not contains(key, "..") and not key.startswith("/"), "unexpected entry")
+            if key == "bin/powervr-accept" or key == "libexec/powervr-primitives":
+                require(bool(int(item.mode) & 0o111), "nonexecutable runner")
+            payload.update({key: package.extractfile(item).read()})
+    verify(payload, target, abi, source)
+    payload.update({"libexec/powervr-primitives": bytes(65)})
+    try:
+        verify(payload, target, abi, source)
+    except ValueError as problem:
+        require(str(problem) == "wrong runner machine", "unexpected rejection")
+        print("PASS", target, abi, digest)
+        return
+    raise ValueError("incorrect machine accepted")
+
+
+routes()
+arguments ∈ list[str] ← sys.argv
+if len(arguments) == 2:
+    archive("phone", "armeabi-v7a", arguments[1])
+    archive("tablet", "arm64-v8a", arguments[1])

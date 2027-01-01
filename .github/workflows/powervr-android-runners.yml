@@ -139,6 +139,17 @@ jobs:
 
           cat dist/*.sha256
 
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: dilapidated-shed/ithon
+          ref: d6e83969f82512e920fb17b44326cb54f31d015c
+          path: .ithon-package-check
+          persist-credentials: false
+      - name: Inspect the two runner archives
+        run: |
+          sudo apt-get install -y python3-yaml
+          ITHON_PYTHON=/usr/bin/python3 .ithon-package-check/ithon tools/check_runner_packages.pi "$(git rev-parse HEAD)"
+
       - name: Publish exact-commit Android packages
         if: github.event_name != 'pull_request'
         shell: bash
