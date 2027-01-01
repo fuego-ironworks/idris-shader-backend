@@ -94,6 +94,7 @@ jobs:
               ICK_STAGE="$PWD/build/ick/$abi" \
               RUNNER="$PWD/$stage/libexec/powervr-primitives"
             rm "$stage/libexec/powervr-primitives.s" "$stage/libexec/powervr-primitives.o"
+            mv "$stage/libexec/powervr-primitives.relocations.txt" "dist/$target.relocations.txt"
             "$toolchain/llvm-strip" "$stage/libexec/powervr-primitives"
 
             cp tools/accept_powervr_android.sh "$stage/bin/powervr-accept"
